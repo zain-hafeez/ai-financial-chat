@@ -219,10 +219,11 @@ def build_ui():
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    import os
     demo = build_ui()
     demo.launch(
-        server_name="0.0.0.0",
-        server_port=7860,
+        server_name=os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0"),
+        server_port=int(os.environ.get("GRADIO_SERVER_PORT", "7860")),
         share=False,
         show_error=True,
     )
