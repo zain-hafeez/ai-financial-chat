@@ -49,6 +49,17 @@ COPY . .
 # We create the /app/data directory and make it writable.
 RUN mkdir -p /app/data && chmod 777 /app/data
 
+# ── Connectivity Diagnostic ───────────────────────────────────────────────────
+RUN python -c "\
+import urllib.request, sys; \
+targets = ['https://api.groq.com', 'https://api.openai.com']; \
+[print(f'OK: {t}') if urllib.request.urlopen(t, timeout=5) else None \
+for t in targets \
+]" 2>&1 || echo 'WARNING: Cannot reach one or more external APIs'
+
+ENV PYTHONUNBUFFERED=1
+# ... rest of Dockerfile stays exactly the same
+
 # ── Environment Variables ─────────────────────────────────────────────────────
 # These are DEFAULT values baked into the image — safe, non-secret config.
 # Secret values (API keys) are injected at runtime via HuggingFace Secrets.

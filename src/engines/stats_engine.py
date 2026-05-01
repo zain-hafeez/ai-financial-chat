@@ -221,12 +221,33 @@ def run_stats_query(question: str, df, llm) -> dict:
     logger.info("Stats engine: generating code for question: %s", question[:80])
     
     # --- Step 3: Call the LLM ---
+    # try:
+    #     response = llm.invoke([HumanMessage(content=prompt)])
+    #     raw_code = response.content
+    # except Exception as e:
+    #     logger.error("LLM call failed: %s", e)
+    #     return _error_result("", f"LLM error: {str(e)}")
+    # --- Step 3: Call the LLM ---
+    # Fallback: if Groq fails with a network error, retry with OpenAI
     try:
         response = llm.invoke([HumanMessage(content=prompt)])
         raw_code = response.content
     except Exception as e:
-        logger.error("LLM call failed: %s", e)
-        return _error_result("", f"LLM error: {str(e)}")
+        err_str = str(e).lower()
+        network_keywords = ["connection", "timeout", "rate", "503", "502", "500", "network"]
+        if any(kw in err_str for kw in network_keywords):
+            logger.warning("Stats LLM invoke failed (network): %s — trying OpenAI fallback", e)
+            try:
+                from src.utils.llm_router import _get_openai_fallback
+                fallback_llm = _get_openai_fallback()
+                response = fallback_llm.invoke([HumanMessage(content=prompt)])
+                raw_code = response.content
+            except Exception as fallback_e:
+                logger.error("OpenAI fallback also failed: %s", fallback_e)
+                return _error_result("", f"LLM error: {str(fallback_e)}")
+        else:
+            logger.error("LLM call failed: %s", e)
+            return _error_result("", f"LLM error: {str(e)}")
     
     # --- Step 4: Clean the LLM output ---
     code = _clean_code_output(raw_code)

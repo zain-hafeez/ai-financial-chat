@@ -115,24 +115,60 @@ Respond with ONLY the single word: sql or stats"""
 # Public Functions
 # ---------------------------------------------------------------------------
 
+# def classify_query(question: str, llm) -> str:
+#     """
+#     Classify a user question as "sql" or "stats" using the LLM.
+    
+#     This is the core M5 function. It's called by the LangGraph router node
+#     in workflow.py (M6) to determine which engine processes the query.
+    
+#     Args:
+#         question: The user's natural language question
+#         llm:      LangChain LLM instance from get_llm('classification')
+#                   Should be llama3-70b at temperature=0 for determinism
+    
+#     Returns:
+#         "sql" or "stats" — always one of these two strings, never raises.
+#         Defaults to "sql" on any ambiguity or LLM failure.
+    
+#     Design: This function NEVER raises an exception. All errors are caught
+#     and logged. The caller can always safely use the return value.
+#     """
+#     # Guard: empty question
+#     if not question or not question.strip():
+#         logger.warning("classify_query called with empty question — defaulting to sql")
+#         return "sql"
+
+#     # Build the prompt
+#     prompt = CLASSIFICATION_PROMPT.format(question=question.strip())
+
+#     # Call the LLM
+#     try:
+#         response = llm.invoke([HumanMessage(content=prompt)])
+#         raw_response = response.content
+#     except Exception as e:
+#         logger.error("LLM classification failed: %s — defaulting to sql", e)
+#         return "sql"  # Safe default
+
+#     # Parse the response
+#     query_type = _parse_classification(raw_response, question)
+    
+#     logger.info(
+#         "classify_query: '%s...' → '%s' (raw LLM response: '%s')",
+#         question[:50],
+#         query_type,
+#         raw_response.strip()[:30]
+#     )
+    
+#     return query_type
+
+
 def classify_query(question: str, llm) -> str:
     """
     Classify a user question as "sql" or "stats" using the LLM.
-    
-    This is the core M5 function. It's called by the LangGraph router node
-    in workflow.py (M6) to determine which engine processes the query.
-    
-    Args:
-        question: The user's natural language question
-        llm:      LangChain LLM instance from get_llm('classification')
-                  Should be llama3-70b at temperature=0 for determinism
-    
-    Returns:
-        "sql" or "stats" — always one of these two strings, never raises.
-        Defaults to "sql" on any ambiguity or LLM failure.
-    
-    Design: This function NEVER raises an exception. All errors are caught
-    and logged. The caller can always safely use the return value.
+    Tries Groq first. If Groq fails with a network/connection error,
+    automatically retries with OpenAI fallback before giving up.
+    Never raises — always returns "sql" or "stats".
     """
     # Guard: empty question
     if not question or not question.strip():
@@ -142,24 +178,49 @@ def classify_query(question: str, llm) -> str:
     # Build the prompt
     prompt = CLASSIFICATION_PROMPT.format(question=question.strip())
 
-    # Call the LLM
+    # Call the LLM — with OpenAI fallback on network errors
     try:
         response = llm.invoke([HumanMessage(content=prompt)])
         raw_response = response.content
+
     except Exception as e:
-        logger.error("LLM classification failed: %s — defaulting to sql", e)
-        return "sql"  # Safe default
+        err_str = str(e).lower()
+        network_keywords = ["connection", "timeout", "rate", "503", "502", "500", "network"]
+        is_network_error = any(kw in err_str for kw in network_keywords)
+
+        if is_network_error:
+            # Groq failed due to network issue — try OpenAI before giving up
+            logger.warning(
+                "LLM classification failed (network): %s — trying OpenAI fallback", e
+            )
+            try:
+                from src.utils.llm_router import _get_openai_fallback
+                fallback_llm = _get_openai_fallback()
+                response = fallback_llm.invoke([HumanMessage(content=prompt)])
+                raw_response = response.content
+            except Exception as fallback_e:
+                # OpenAI also failed — nothing left to try
+                logger.error(
+                    "OpenAI fallback also failed for classification: %s — defaulting to sql",
+                    fallback_e
+                )
+                return "sql"
+        else:
+            # Not a network error (e.g. bad key format, invalid request)
+            # Don't bother retrying — just log and default
+            logger.error("LLM classification failed: %s — defaulting to sql", e)
+            return "sql"
 
     # Parse the response
     query_type = _parse_classification(raw_response, question)
-    
+
     logger.info(
         "classify_query: '%s...' → '%s' (raw LLM response: '%s')",
         question[:50],
         query_type,
         raw_response.strip()[:30]
     )
-    
+
     return query_type
 
 

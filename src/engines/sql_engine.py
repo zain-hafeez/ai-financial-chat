@@ -59,13 +59,36 @@ def run_sql_query(question: str, db_path: str, llm) -> dict:
     )
 
     # Step 3: Call the LLM directly — ask it to write SQL
+    # try:
+    #     response = llm.invoke([HumanMessage(content=prompt)])
+    #     raw_sql = response.content
+    #     logger.info("LLM raw response: %s", raw_sql)
+    # except Exception as e:
+    #     logger.error("LLM call failed: %s", str(e))
+    #     return _error_result("", f"LLM failed to generate SQL: {str(e)}")
+    # Step 3: Call the LLM directly — ask it to write SQL
+    # Fallback: if Groq fails with a network error, retry with OpenAI
     try:
         response = llm.invoke([HumanMessage(content=prompt)])
         raw_sql = response.content
         logger.info("LLM raw response: %s", raw_sql)
     except Exception as e:
-        logger.error("LLM call failed: %s", str(e))
-        return _error_result("", f"LLM failed to generate SQL: {str(e)}")
+        err_str = str(e).lower()
+        network_keywords = ["connection", "timeout", "rate", "503", "502", "500", "network"]
+        if any(kw in err_str for kw in network_keywords):
+            logger.warning("SQL LLM invoke failed (network): %s — trying OpenAI fallback", e)
+            try:
+                from src.utils.llm_router import _get_openai_fallback
+                fallback_llm = _get_openai_fallback()
+                response = fallback_llm.invoke([HumanMessage(content=prompt)])
+                raw_sql = response.content
+                logger.info("OpenAI fallback SQL response: %s", raw_sql)
+            except Exception as fallback_e:
+                logger.error("OpenAI fallback also failed: %s", fallback_e)
+                return _error_result("", f"LLM failed to generate SQL: {str(fallback_e)}")
+        else:
+            logger.error("LLM call failed: %s", str(e))
+            return _error_result("", f"LLM failed to generate SQL: {str(e)}")
 
     # Step 4: Clean the response
     # Sometimes the LLM adds markdown fences like ```sql ... ``` or explanation text

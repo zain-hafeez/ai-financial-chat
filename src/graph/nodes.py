@@ -26,6 +26,8 @@ import logging
 import pandas as pd
 import hashlib
 from typing import Optional
+from langchain_core.messages import HumanMessage
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # App-Level Result Cache
@@ -36,6 +38,62 @@ from typing import Optional
 # ---------------------------------------------------------------------------
 
 _result_cache: dict[str, dict] = {}
+
+# ── Fallback-aware LLM invoke ─────────────────────────────────────────────────
+# Problem this solves: get_llm() builds a ChatGroq object successfully (the key
+# exists), but when .invoke() actually makes the network call, it gets a
+# "Connection error" because HuggingFace can't reach api.groq.com.
+# At that point we're deep inside a node — get_llm()'s try/except is long gone.
+# This wrapper catches the network error AT THE INVOKE LEVEL and retries with
+# OpenAI — which is exactly what the fallback system was supposed to do.
+
+def _invoke_with_fallback(task: str, messages: list) -> object:
+    """
+    Invoke an LLM with automatic fallback from Groq to OpenAI.
+    
+    Args:
+        task:     Same task string you'd pass to get_llm() — 'sql', 'stats',
+                  'explanation', 'classification', 'general'
+        messages: List of LangChain message objects, e.g. [HumanMessage(content="...")]
+    
+    Returns:
+        The LLM response object. Call .content on it to get the text.
+    
+    How it works:
+        1. Try Groq first (fast, free)
+        2. If Groq raises Connection/Timeout/Rate error → silently switch to OpenAI
+        3. If OpenAI also fails → raise the error (nothing we can do)
+    """
+    from src.utils.llm_router import get_llm, _get_openai_fallback
+    
+    try:
+        llm = get_llm(task)
+        return llm.invoke(messages)
+    except Exception as e:
+        err_str = str(e).lower()
+        # These keywords indicate a network/infrastructure problem, not a logic error.
+        # We can retry with OpenAI. Other errors (e.g. invalid prompt) get re-raised.
+        network_error_keywords = ["connection", "timeout", "rate", "503", "502", "500", "network"]
+        is_network_error = any(kw in err_str for kw in network_error_keywords)
+        
+        if is_network_error:
+            logger.warning(
+                "[fallback] Groq invoke failed for task=%s (reason: %s). "
+                "Retrying with OpenAI fallback.",
+                task, str(e)
+            )
+            try:
+                fallback_llm = _get_openai_fallback()
+                return fallback_llm.invoke(messages)
+            except Exception as fallback_e:
+                logger.error(
+                    "[fallback] OpenAI fallback also failed for task=%s: %s",
+                    task, str(fallback_e)
+                )
+                raise fallback_e
+        
+        # Not a network error — re-raise as-is (e.g. bad API key format)
+        raise
 
 
 def _make_cache_key(question: str, file_path: str) -> str:
@@ -295,6 +353,20 @@ def explain_node(state: dict) -> dict:
     logger.info("explain_node: generating explanation for result: '%s...'", result_str[:80])
 
     # Call Groq Mixtral — best for explanations
+    # try:
+    #     llm = get_llm('explanation')
+    #     response = llm.invoke([HumanMessage(content=prompt)])
+    #     explanation = response.content.strip()
+    #     logger.info("explain_node: success")
+    #     return {"explanation": explanation}
+    # except Exception as e:
+    #     logger.error("explain_node: LLM failed: %s", e)
+    #     # Fallback — return the raw result as the explanation
+    #     return {
+    #         "explanation": f"Result: {result_str}"
+    #     }
+    # Call Groq — best for explanations
+    # Fallback: if Groq fails with a network error, retry with OpenAI
     try:
         llm = get_llm('explanation')
         response = llm.invoke([HumanMessage(content=prompt)])
@@ -302,11 +374,23 @@ def explain_node(state: dict) -> dict:
         logger.info("explain_node: success")
         return {"explanation": explanation}
     except Exception as e:
-        logger.error("explain_node: LLM failed: %s", e)
-        # Fallback — return the raw result as the explanation
-        return {
-            "explanation": f"Result: {result_str}"
-        }
+        err_str = str(e).lower()
+        network_keywords = ["connection", "timeout", "rate", "503", "502", "500", "network"]
+        if any(kw in err_str for kw in network_keywords):
+            logger.warning("explain_node: Groq failed (network): %s — trying OpenAI fallback", e)
+            try:
+                from src.utils.llm_router import _get_openai_fallback
+                fallback_llm = _get_openai_fallback()
+                response = fallback_llm.invoke([HumanMessage(content=prompt)])
+                explanation = response.content.strip()
+                logger.info("explain_node: OpenAI fallback success")
+                return {"explanation": explanation}
+            except Exception as fallback_e:
+                logger.error("explain_node: OpenAI fallback also failed: %s", fallback_e)
+                return {"explanation": f"Result: {result_str}"}
+        else:
+            logger.error("explain_node: LLM failed: %s", e)
+            return {"explanation": f"Result: {result_str}"}
 
 
 # ---------------------------------------------------------------------------

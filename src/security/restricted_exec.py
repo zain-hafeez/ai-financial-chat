@@ -66,7 +66,27 @@ def _build_restricted_globals(df, np, pd, scipy_stats=None):
     restricted_globals['_getitem_']    = lambda obj, key: obj[key]
     restricted_globals['_write_']      = lambda obj: obj        # allows df['col'] = ...
     restricted_globals['_inplacevar_'] = lambda op, x, y: eval(f'x {op} y', {'x': x, 'y': y})
-    
+    restricted_globals['list'] = list
+    restricted_globals['dict'] = dict
+    restricted_globals['tuple'] = tuple
+    restricted_globals['set'] = set
+    restricted_globals['str'] = str
+    restricted_globals['int'] = int
+    restricted_globals['float'] = float
+    restricted_globals['bool'] = bool
+    restricted_globals['len'] = len
+    restricted_globals['range'] = range
+    restricted_globals['enumerate'] = enumerate
+    restricted_globals['zip'] = zip
+    restricted_globals['map'] = map
+    restricted_globals['filter'] = filter
+    restricted_globals['sorted'] = sorted
+    restricted_globals['min'] = min
+    restricted_globals['max'] = max
+    restricted_globals['sum'] = sum
+    restricted_globals['abs'] = abs
+    restricted_globals['round'] = round
+    restricted_globals['print'] = lambda *args, **kwargs: None  # allow but silently ignore
     # Inject scipy if available (needed for linear regression forecasting)
     if scipy_stats is not None:
         restricted_globals['scipy_stats'] = scipy_stats
